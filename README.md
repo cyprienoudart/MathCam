@@ -1,120 +1,89 @@
 # MathCam
 
-## 📱 Overview
+MathCam is a PhotoMath-style iOS app (SwiftUI) with a Python back end. It has two solvers for the same `/solve/text` endpoint: a symbolic solver built on SymPy (`main` branch) and a local LLM served by Ollama that answers with step-by-step reasoning (`cyprien` branch).
 
-MathCam is a powerful iOS application that allows users to solve mathematical problems by simply taking a photo. Built with SwiftUI and integrated with machine learning models, this app brings the convenience of optical character recognition (OCR) to mathematics, making problem-solving faster and more intuitive.
+Write-up on Medium: https://medium.com/@cypoudart
 
----
+## Goal
 
-## ✨ Features
+A symbolic solver returns exact answers, but only for input it can parse: equations and inequalities in `x`, arithmetic expressions. A math-tuned LLM accepts free-form problems (word problems, derivatives, "solve this system") and explains its steps, at the cost of running a 7B model on your machine. The project builds both so you can try them on the same input.
 
-### 📸 Camera Integration
-- Real-time camera preview with frame guides
-- Photo capture functionality for math problems
-- Machine learning powered image processing for accurate text recognition
+## Repository layout
 
-### 🧠 ML-Based Math Solver
-- Advanced OCR for equation detection
-- Intelligent equation parsing and solving
-- Support for a wide range of mathematical notations
+The `main` branch holds the app and the SymPy solver. The LLM solver lives on the `cyprien` branch (see below).
 
-### 🧮 Built-in Calculator
-- Comprehensive mathematical operations
-- Support for basic arithmetic: +, -, ×, ÷
-- Advanced functions: trigonometry, logarithms, calculus symbols
-- User-friendly interface with intuitive controls
-
-### 📋 Menu System
-- Language selection (currently English)
-- Settings configuration
-- Help center access
-- About information
-- Premium features (MathCam Plus)
-
----
-
-## 🛠️ Technical Architecture
-
-### Core Components
-- **Frontend (iOS)**
-  - SwiftUI: Modern declarative UI framework
-  - AVFoundation: Camera and photo capture capabilities
-  - Combine: For reactive programming and API integration
-  
-- **Backend**
-  - FastAPI: High-performance Python web framework
-  - TensorFlow: Machine learning framework for OCR and equation solving
-  - SymPy: Symbolic mathematics library
-
-For more details on the architecture, see [ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
----
-
-## 🔄 Workflow
-
-```mermaid
-graph TD
-    A[Launch App] --> B[Camera View]
-    B --> C{User Action}
-    C -->|Take Photo| D[Process Math Problem]
-    C -->|Open Calculator| E[Manual Calculation]
-    C -->|Open Menu| F[App Settings]
-    D -->|Send to ML Backend| G[OCR Processing]
-    G --> H[Math Solver]
-    H --> I[Display Solution]
-    E --> J[Display Result]
+```
+frontend/PhotoMath.xcodeproj    iOS app (target iOS 18.4)
+frontend/PhotoMath/             SwiftUI views and on-device solvers
+backend/api/main.py             FastAPI: POST /solve (image), POST /solve/text (form field "equation")
+backend/ml_models/math_solver/  SymPy solver used by the API
+backend/ml_models/ocr/          image preprocessing for the camera path
+backend/math_engine/            standalone copy of the SymPy solver with a terminal loop
+docs/ARCHITECTURE.md            architecture notes (French)
 ```
 
----
+### iOS app
 
-## 🚀 Getting Started
+- `ContentView` is the camera screen (frame guides, capture button) and opens the calculator, history and menu. `CameraView` wraps an AVFoundation capture session, but the main screen does not use it yet and the capture button has no action.
+- `CalculatorView` is a custom math keyboard with tabs for basic operations, functions, trigonometry and calculus, plus a letter pad. It re-solves on every key press: on iOS through `SwiftMathSolver` (on device), on macOS through `PythonBridge`, which calls the Python solver.
 
-### Prerequisites
-- **Frontend**
-  - iOS 18.4+
-  - Xcode 16.3+
-  - Swift 5.9+
-  - iPhone with camera access
+### SymPy solver
 
-- **Backend**
-  - Python 3.8+
-  - Required packages listed in `backend/requirements.txt`
+`backend/ml_models/math_solver/math_solver.py` splits the input on `=`, `<`, `>`, `<=`, `>=`, `≤`, `≥`, parses both sides with SymPy and then:
 
-### Installation
+- solves equations in `x` with `sympy.solve` (fractions kept exact),
+- solves single-variable inequalities with `solve_univariate_inequality`,
+- checks equations and inequalities without `x` for truth,
+- evaluates plain expressions numerically.
 
-#### Frontend
-1. Open `frontend/MathCam/MathCam.xcodeproj` in Xcode
-2. Build and run on your device
+It returns an empty string while the input is incomplete, so a caller can solve as the user types. SymPy needs explicit multiplication: `2*x + 3 = 7` solves to `x = 2`, `2x + 3 = 7` returns nothing.
 
-#### Backend
-1. Navigate to the backend directory: `cd backend`
-2. Install required packages: `pip install -r requirements.txt`
-3. Start the API server: `python -m api.main`
+### Camera path: not finished on `main`
 
----
+`backend/ml_models/ocr/image_processor.py` preprocesses the photo with OpenCV (grayscale, Gaussian blur, adaptive threshold, dilation). The recognition step is a placeholder that returns the fixed string `2x + 3 = 7`, so `POST /solve` does not read the image yet. The `timothe` branch replaces it with pix2tex (LaTeX OCR).
 
-## 🔮 Future Enhancements
+## Branch `cyprien`: local LLM solver
 
-- [ ] Handwriting recognition
-- [ ] Step-by-step solution explanations
-- [ ] Problem history and favorites
-- [ ] Cloud synchronization
-- [ ] Multi-language support
-- [ ] Dark mode support
-- [ ] Offline capability
+- `backend/solver/` sends the problem to an Ollama model with a system prompt that requires a `STEPS:` / `ANSWER:` format, then parses the reply into a list of steps and a final answer. If the model ignores the format, the parser falls back to a `\boxed{...}` answer (the Qwen2-Math habit) and to numbered or paragraph steps.
+- Configuration comes from environment variables: `MATHCAM_MODEL` (default `mathcam`), `MATHCAM_OLLAMA_HOST`, `MATHCAM_TEMPERATURE` (default 0.1), `MATHCAM_MAX_TOKENS` (default 2048).
+- `backend/Modelfile` builds the `mathcam` model on top of `qwen2-math:7b` with a longer math system prompt.
+- `backend/benchmark.py` runs 32 problems across 12 domains (arithmetic, algebra, logarithms, derivatives, integrals, inequalities, word problems, ...) and checks each answer by keyword match. The repository does not store benchmark results.
+- `backend/cli.py` is an interactive terminal front end; `backend/api/main.py` adds a `/health` endpoint and returns `steps` and `answer`.
+- `backend/tests/test_solver.py` has 15 tests. The config, prompt and parsing tests run without Ollama; the health check and end-to-end tests need a running Ollama server with the model pulled.
 
----
+## How to run
 
-## 📄 License
+SymPy solver in the terminal:
 
-This project is licensed under the MIT License - see the LICENSE file for details.
+```bash
+cd backend
+pip install sympy
+python math_engine/math_solver.py
+```
 
----
+API (`requirements.txt` pins TensorFlow 2.12, which needs Python 3.8 to 3.11):
 
-## 👨‍💻 Author
+```bash
+cd backend
+pip install -r requirements.txt
+python -m api.main                       # http://localhost:8000
+curl -X POST -F 'equation=2*x + 3 = 7' http://localhost:8000/solve/text
+```
 
-Cyprien OUDART
+LLM solver, on the `cyprien` branch:
 
----
+```bash
+git checkout cyprien
+cd backend
+pip install -r requirements.txt
+ollama pull qwen2-math:7b
+ollama create mathcam -f Modelfile
+python cli.py                            # or: python benchmark.py
+pytest tests                             # parsing tests run offline
+```
 
-*"Making mathematics accessible through technology"* 
+iOS app: open `frontend/PhotoMath.xcodeproj` in Xcode (iOS 18.4 SDK) and run on a device or simulator.
+
+## Credits
+
+Cyprien Oudart. pix2tex OCR on the `timothe` branch by O-ConnorV.
